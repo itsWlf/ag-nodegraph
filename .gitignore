@@ -1,0 +1,30 @@
+# Published: the plug-in (plugins/node_graph), its tests and probes (probes/*.py), the scripts
+# that install it and run the tests (tools/), the notes (AGENTS.md, docs/), the README with its
+# pictures (readme_assets/) and the LICENSE.
+
+# the example plugins a new plugin starts from; not part of Node Graph
+/plugins/panel_template/
+/plugins/widget_gallery/
+
+# the design pictures
+/mockups/
+
+# what tests and probes write, and the dumps of Autograph's own API, QML and resources:
+# Maxon's material, not for publishing
+/probes/out/
+
+# never, wherever they turn up
+__pycache__/
+*.py[cod]
+*.log
+*.dmp
+*.bak
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.claude/

@@ -1,0 +1,208 @@
+# Node graph (`plugins/node_graph`)
+
+Read before changing the Node Graph plug-in, or for anything that wires layers together with Layer Image and Merge, moves or shares modifiers, feeds pictures into a composition from outside, pastes layers by script or moves them into another composition, adds an entry to the Timeline's new-layer menu, or changes icons in the Project panel.
+Everything marked tested was run in Autograph 2027.1.0 between 2026-12-15 and 2026-12-17. The look and the behaviour follow the user's mockups; `mockups/Node Graph_V2.png` is the current one.
+
+## Can a plug-in add a layer type?
+
+No: the Python API has no call that registers a layer, generator or modifier class (checked in `probes/out/api_dump.txt`). An OFX plug-in adds an effect whose only interface is a parameter list, and it could not hold Autograph's own modifiers as nodes (**inferred**).
+
+What the plug-in does instead looks like a layer type to the user: "Node Graph..." in the new-layer menu offers an empty graph or a composition, and adds a `Layer2D` whose source is a generated composition, the graph.
+
+## The files
+
+| File | What |
+|---|---|
+| `ng_graph.py` | Storage, undo steps, small readers, project items |
+| `ng_wires.py` | What wires, masks and shared modifiers are in Autograph; `Parts`, the one place that takes a modifier list apart |
+| `ng_read.py` | `GraphReader`: what each kind of layer means as a node, what is wired to what, what was changed from outside |
+| `ng_nodes.py` | `Graph`: every edit, and `heal` |
+| `ng_folder.py` | Node folders, their instances and feeds; what is dropped on a graph; delete, copy and paste |
+| `ng_group.py` | Several nodes into a new folder |
+| `ng_convert.py` | Empty graphs, and compositions taken apart |
+| `ng_backend.py` | The slots of the panel; polling; the path into folders |
+| `ng_icons.py`, `ng_native.py` | Icons and names of effects; Autograph's Project panel |
+| `qml/Main.qml` | The shape of nodes, dragging, wiring, lists. Its parts: `GraphBar`, `Breadcrumb`, `GraphNode` with `ModifierTag`, `Wire` with `curve.js`, `NodeTools` (the buttons around a node), `NodeArrows` (the arrows on its sides), `NodeMap`, `ColorPicker`, `Look` (colours) |
+
+## How a graph is stored
+
+A graph is a composition, so Autograph renders, saves and undoes it.
+
+| In the panel | In the project |
+|---|---|
+| Node | One hidden `Layer2D`; its id is the layer's unique name |
+| The pictures on its upper edge | One: a Layer Image (`LinkedLayer`, `SourceWithEffects`) on the layer's source. Several: an empty Constant on the source and a Merge modifier for each at the start of the modifier list, named after its layer |
+| Modifiers on a node | The rest of that list, without the two below |
+| Mask (any picture plugged into the left) | A Merge `ngMask` in mode `DestinationIn` at the end of the list. For a modifier node and an Adjustment: the `mask` of their modifiers |
+| Transform plugged into the left | A `ParentTransform2DModifier` driven by the Transform node's transform |
+| A map or matte that a modifier takes besides (`extras`) | A Layer Image on that Param of the modifier; a port of its own on the node, also for modifiers on ordinary nodes |
+| Modifier node plugged into the left | A modifier of the same class whose Params are shared with it (`shareParamWith`); which one it is stands in the data (`mods`) |
+| Eye | A Merge `ngHide` with an empty picture. Modifier nodes, Adjustments and Transforms let the picture through instead |
+| Solo, chosen Graph Out | The layers' own `visible`: only those are on |
+| Order of the layers | The order of the wires: every node above those whose pictures it takes, see below |
+| Kinds, places, colours, open nodes | JSON in a `TextFieldParam` on a "Node Graph" tab of the composition, told by what it begins with and not by its name. `v` 1 and 2 are brought up to date when read |
+
+**The order of the layers matters** (tested 2026-12-17, `layer_order`). With a layer below one whose picture it takes, Autograph can leave a picture out or show the whole graph as if nothing in it moved. It does so every time, but only when it has nothing of the picture in its cache, so it looks right at first and breaks later:
+
+- The layer of a folder node above a node that takes its picture through one more node: what comes into the folder is missing.
+- The layer of a mask above the one that it masks, after a group with that mask was undone: every frame shows second 0, with all values and links as they should be. Wiring everything anew did not help, sorting the layers did.
+
+`Graph.store` sorts the layers after every edit, `Graph.heal` those of the graph that is shown, and `ng_folder.heal` those of every graph with folder nodes after a project was opened. Only pictures count, not transforms that are followed. It may be behind some of the odd single pictures under "Known limits" too (**inferred**).
+
+## Changes that are made outside the panel (tested: `outside`, `dead` and `twins` in `test_ng_graph.py`)
+
+The user can delete, copy and undo in the Timeline and the Project panel. `GraphReader.ails()` looks for what does not fit together, `Graph.heal()` and `ng_folder.heal()` put it right. Neither makes undo steps: those would lie on top of the user's own and come again after each undo.
+
+- **A layer is deleted**: the Layer Images that show it stay, without a layer, and Autograph then renders **nothing at all of everything that uses one, directly or further down the graph**. Switching off the Layer Image, or the Merge that uses it, does not help; only something else in its place does. `W.cut` swaps it for an empty picture (or for nothing, where a modifier would work on the empty picture: Invert makes white of it) and keeps the old one. When an undo brings the layer back, Autograph links the kept one to it again, wherever it is; that is how `W.revive` knows that the wire can go back. The `dead` scene compares the pictures with those after a deletion in the panel.
+- **A mask's layer is deleted**: the same, and `ngMask` is switched off meanwhile, since an empty mask would leave nothing of the node.
+- **The chosen Graph Out is deleted**: another takes over.
+- **Nodes are copied in the Timeline**: the kind of the copy is read off its layer (`_kind_of`).
+- **A layer whose modifier shares its values is deleted and brought back by an undo**: Autograph ends the sharing with the deletion and the undo does not restore it. `W.note_couple` remembers who shared with whom and `note_deleted` which of them lost their layer; `parted` finds those that are back, and they are joined again. The same after an undo of a deletion or of a group in the panel.
+- **A layer shows the inside of a node folder** (put there in the Timeline or the Inspector, or dropped on the graph before the panel knew better): it becomes a folder node, and a folder node that is given another source becomes a layer (`right_kind`).
+- **A graph is duplicated in the Project panel**: layers keep their unique names, and the feeds of its folder nodes still show the layers of the *original*. `uid_of` therefore compares the layer itself and not its name; `ng_folder.heal` gives the copy feeds of its own.
+
+All of this happens when the panel looks at the graph, so a graph that is not shown stays as it is until it is.
+
+An edit is done as a whole or not at all: `undo_step` undoes its macro when an error leaves the block. It begins by setting the data to what it is already, because **an empty macro is no undo step**: undoing it would take back the user's last action (tested). What can be refused is checked before the step is opened (`Graph.check`), so that it costs the user no redo.
+
+## Wires and drags
+
+- `selected` keeps the order of the selection; `Graph.connect(srcs, dsts, key)` wires in that order, as one undo step. A picture that the node has already changes its place.
+- A wire starts at a port or an arrow (`newWire`), from all selected nodes when the node is one of them. From the right side only modifier nodes go together, because a node takes one mask and follows one transform. With one node, a drag from a wired input takes that wire off instead.
+- `targetOf` gives the nearest node within 36 pixels and the side of it; a click without a move connects nothing.
+- Ctrl + drag duplicates (`ng_folder.duplicate`: copy and paste, so only the wires between the copies are kept).
+- Alt + drag takes nodes out of their wires: what came in goes on to what they fed, as when they are deleted. Dropped on the board they are free of every wire but those between them (`Graph.take_out`). Dropped on a wire they go into that (`Graph.insert`): it goes into the node where pictures came in before (`way_in`) and comes out of the one that feeds none of the others; masks and other inputs stay, and nodes that begin with layers only are laid over it. The wires are drawn as they will be while Alt is down (`sourceOf`, the same rules in JavaScript), so their own old wire is a target too.
+- A double click on a wire takes it off (`wireAt`, within 7 pixels). Windows sends press, release, press, double click, release; an event without the second press does not arrive.
+- The modifiers on a node stand in one row. When they do not fit the wheel scrolls it (`tagShift`); a new one is scrolled into sight. Ctrl or Shift + click selects several (`picked`), on any number of nodes. Delete, a middle click (off or on), cut, copy and a drag work on all of them, in the order in which they stand (`affectedMods`). A drag with Ctrl makes copies (`W.copy_of`). On the board each becomes a node; those of one node are wired in their order, so that they still do the same.
+- A right click opens the list of what can be added with cut, copy, paste and "Group into Node Folder" on top (`openMenu`). Copied modifiers go on the selected nodes, or become nodes on the board.
+- A node that shows another node graph has a button that opens it (`enter`, the same as for folders).
+- A click on a node's icon asks for its colour, for all selected nodes; on a Graph Out that is not the output it makes it the output first. The colour is shown while it is picked (`paint`) and stored when the picker closes, as one undo step.
+- Every port says what it is for (`portTip`), and so does a label beside the arrow while a wire is dragged (`goalName`): "Mask", "Picture 2 of 4", "Displace: Depth Map".
+- Arrows and buttons lie over the graph and keep their size. While a wire is dragged the arrows have opacity 0 and stay `visible`: a hidden item loses the mouse.
+
+## Node folders
+
+The inside of a folder is a composition with its own data entry on its own parameters; each node that shows it is an instance, so a change inside shows everywhere. They are kept in the project folder "Node Folders". The name of the composition is the name of the folder.
+
+**Different pictures for each instance** took the longest to find (`probes/probe_ng5.py`, `_ng7.py`, `_ng8.py`, tested):
+
+- The folder's composition has an `ImageParam`; its "Folder In" layer is linked to it (`setDriverParam`). Every layer that shows the composition has that Param too, **shared** with the others: setting one sets all. `param.unshare(-1)` on the instance first.
+- A Layer Image with `SourceWithEffects` of a layer of the same composition on that Param makes Autograph **recurse until it crashes** (stack overflow, 0xC00000FD), also through a linked layer or a Switch. With `Source`, or with a layer of another composition, it renders.
+- So each instance has a small composition of its own, its feed, that holds its pictures and is the Param's generator.
+- Autograph passes an instance's Param on **one level**. A folder inside a folder gets nothing of what comes into the outer one. With a single instance the outer folder's input takes the feed directly instead, and then nesting works (`_sync`); with several, the panel says that it does not.
+
+A folder's picture is cut to the composition's frame, going in and coming out, like that of any composition. A layer that reaches beyond the frame and is moved back into it behind the folder has a cut edge.
+
+**Grouping** (`ng_group.py`) moves the layers themselves: `comp.removeLayer(l, True)`, then `other.addLayer(l, True)`, inside one undo step. Everything on them and the Layer Images between them survive, also an undo and a redo. What does not, and what froze Autograph (tested):
+
+- Values that are linked or shared. With a link to or from a value on a layer that moves, also between two layers that move together, Autograph can take the compositions for dependent on each other in a circle. Then the next picture never came: the main thread recursed until it ran out of memory or stack; once `setGeneratorEffect` raised "incompatible generator type, arity or dependency" instead. It needs more folders in the same wire. Taking every link off before (`setDriverParam(None, dimension, -1, True)`; with -1 for the dimension an undo does not bring it back) and putting it on after helps, and a link works across compositions then: values, whole transforms and parents, in both directions. Only the time offset of the layer that drives is not followed there.
+- `W.value_links` finds all links, whoever made them, by walking through every Param. **Do not read the modifier list of a switch** (`BoolParamBase`) for that: soon after, Autograph put a modifier back that had been taken off another layer before. Lists of numbers, choices, pictures and transforms are harmless.
+- A shared modifier cannot stay shared across the border like that: sharing would not be seen at the next group.
+- A layer whose unique name is taken in the other composition gets another, and `getLayerByUniqueName` does not find it by that. The layers of the folder itself are therefore called `ngIn` and `ngOut`, and nothing else is added before the move.
+- An undo of `setDriverParam` finds the old source only when its layer is back by then. So links are changed while the layers are where the undo will have them.
+
+A Transform node that is followed across the border gets a stand-in on the other side: a Transform node whose whole transform is linked to it. So the wire is seen in both graphs, and moving the one still moves what follows the other.
+
+A folder has one input and one output. Several pictures from outside are possible when they lie on each other in one node (their Merges move to the folder's input), several to outside likewise. Otherwise the panel says which nodes to select as well. Laid on each other first they look the same only from the bottom of a stack or with Normal blending; the panel says when neither is the case.
+
+**Leftovers.** An undo of a new folder leaves its two compositions in the project. The next folder takes them when they are empty (`_left_over`): whatever brings them back into use lies before that step in the undo stack.
+
+Copying uses the Timeline's clipboard text (`getClipboard(rows, []).getText()`, `TimelineClipboard(text)`, `applyClipboardToSelection`). It works across compositions and keeps the order of the layers; Autograph points links between layers that are copied together at the copies, not always all (`ng_folder._mend` sees to the rest), and numbers their names ("Logo 2"). A cut is a copy and a deletion, and the links in the text are dead when the originals are gone, so `copy` writes down what was wired to what (`_wires_of`, `_pictures_of`) and `_mend` goes by that. The graph has to be the Timeline's active composition for it.
+
+## Findings (tested)
+
+- `shareParamWith` works in 2027.1 for values, keyframes, choices, switches, image inputs and whole modifiers such as Color Curves or Spline Warp, in both directions. (In 2027.0 it did nothing, see [attributes-panel.md](attributes-panel.md).)
+- `modifierList.removeModifier(m, True)` then `otherList.addModifier(m, True)` moves a modifier with its keyframes. With `pushUndoCommand=False` the removed modifier is destroyed at once: the undo stack is what keeps it alive. The same holds for a generator taken off with `setGeneratorEffect(None, ...)`.
+- A Layer Image with `SourceWithEffects` shows hidden layers, includes transform and parenting, and leaves out the layer's **mask**, **opacity**, **blend mode** and **in / out points**. The converter moves those to the Merge and the mask node. In / out points: a Math modifier (Multiply) on the Merge's Mix, linked to `animatedVisibility`; linking the Merge's own `enabled` changes its value but not the picture.
+- With no source at all a layer's modifiers do not run, and with a Layer Image whose layer was deleted neither; a transparent Constant stands in.
+- A layer flagged `isAdjustmentLayer` shows nothing through a Layer Image; the flag has to go off.
+- `setGeneratorEffect` raises "incompatible generator type, arity or dependency" for a Layer Image that would close a loop.
+- Undoing `duplicateProjectItems` leaves the copy in the project when it was changed in the same macro (`probes/probe_ng3.py`), and a **redo** of `createComposition` raised `bad_weak_ptr` (`probe_ng8.py`). So compositions are made outside the undo steps: after an undo, a plain copy, an unused folder or an unused feed stays in the project.
+- After a composition was duplicated, `project.loadingSerialization` is True for a moment; the panel shows the result with its next look.
+- `setDisplayName` is no undo step. A subclass of `Autograph.UndoCommand` with `doUndo` and `doRedo`, given to `project.pushUndoCommand`, works, also inside a macro (`G.rename`).
+- **Autograph's cache hides faults.** A picture can be right only because parts of it were rendered before. `Application.clearCaches()` before a capture tells; it also empties the disk cache, so never with the user's own (`ng_common.cold` checks that, `tools/set-test-env.ps1` gives every test run a cache of its own).
+- `unshare` cannot be undone. To take a shared modifier out of its group, share a new loose one with it, unshare that one, and use it (`W.copy_of`): it keeps values, keyframes, modifiers on Params and pictures, a mask included. The same copies a layer's transform, Param by Param (`W.copy_values`); done with the whole transform it copies its parent too. A modifier that is taken off a list and put on another one shares its values again by itself, a deleted layer's does not. `param.getSharedParams()` tells who shares, in 11 us.
+- The unique name of a deleted modifier or layer is given out again, so what is stored under a name is checked or cleared before it is believed.
+- `setValue(v, INV, ...)` raises when the Param has keyframes; INV is `Autograph.KeyFrame.InvalidTime`.
+- `startRenders` needs the command-line licence, so pictures are compared through Viewer captures.
+- **Closing a large project and opening another in the same step can freeze Autograph for good** (twice in about 12 runs of `test_ng_graph.py`, then examined in the frozen process). Closing queues an event for every curve and Param of the project (215,000 there: `NumericCurve`, `BoolCurve`, `NumericParam`...). A short precise timer of Qt runs in a thread of its own, searches that whole queue for a tick of its own with the queue locked, and the main thread never gets the lock. Not the plug-in's doing. A script has to close in one step and open in a later one. **That timer was the test's own** (seen again on 2026-12-18, in the middle of a test, with the main thread waiting in the same place): `QTimer.singleShot(ms, fn)` is a precise timer below two seconds, and so is every timer below 20 ms. `ng_common.later` uses a coarse one, which Windows delivers as a message. The plug-in's own timers are coarse and 60 ms or longer.
+- The new-layer menu takes more entries: `button.model.insertEntry(1, <MenuActionEntry>)` on the item named `newLayerButton`.
+- QML: `data`, `left`, `top` are taken names in an `Item` ("Cannot override FINAL property"); a `ListView` with a JavaScript array as its model shows no `section` headings.
+- `applyClipboardToSelection` is an undo step of its own and ends an open macro: what follows it falls into single steps. Layers kept from an undone paste cannot be added again (their Params are gone). So a paste is two steps, and `Backend._whole_paste` takes the second one when it finds the state between them.
+
+## Keeping the panel fast (tested)
+
+**Looking at the project.** There is no signal for a change, so the panel polls. One look costs about 25 ms for 35 nodes and 18 ms for a graph of 17 nodes with 8 linked folders, in a project of 70 compositions (`probes/probe_ng_cost.py`; it was 82 and 222 ms, then 20 and 17 before the order of the layers, the kinds and the shared modifiers were checked at every look). What that took:
+
+| Call | Time | What is done about it |
+|---|---|---|
+| A tab's `getDisplayName()`, `getUniqueName()` | 65 us | Not called. The data is found by content (`first_params`), and compositions whose tabs hold nothing of the plug-in are remembered (`_plain`) |
+| `param.dataType` | 65 us | Once for each class of modifier (`image_inputs`) |
+| `getModifiersList()`, `getGeneratorEffect()` | 65 us | Once for each layer and look: `@looking` keeps the `Parts` of every layer while a method only reads |
+| Anything else (`param`, `getValues`, `getLayerByUniqueName`, names of layers and effects) | 0.5 to 15 us | |
+
+How often a folder is used is counted once for the whole project (`ng_folder.survey`), not for each folder node.
+
+**Showing it.** A change of one node in a graph of 60 is on the screen after 17 ms (it was 165): the items of nodes and wires stay (`nodeRows`, `wireRows`), a node that did not change keeps its JavaScript object, and lists inside a node are compared as text. The mouse also keeps the node that it is on.
+
+**Dragging** (13 nodes with 26 modifiers, `probes/probe_ng_drag.py`): a mouse move is drawn after 6 ms, pan 6 ms, a press 31 ms. With 46 nodes, before the modifiers moved onto them, a move took 6 ms too.
+
+- Setting `activeComposition` to a large graph blocks the window for over 3 s the first time, and selecting a layer for 0.3 to 0.6 s afterwards (with the user's Autograph 4D panels open). So only a click does it, after the highlight is drawn, and never a drag.
+- Wires are `Shape`s inside the scaled `world` item, not a `Canvas`. During a drag only `dragBy` changes, and only selected nodes and their wires read it.
+- The backend does not poll while `busy` (mouse down), and polls a large graph less often (`POLL_SHARE`). A look that fails is tried again later.
+
+**Pictures that are used twice at every step** (tested). Wiring makes Autograph look through everything upstream along every path. A Merge that shows the picture before it and a modified copy of that (a glow, say) has two, the next one four, and so on: adding one such step took 0.8 s at the third, 3 s at the fifth, 7 s at the sixth and 40 s at the eighth. The time is in `setLinkedLayer`, `setGeneratorEffect` and `insertModifier`, and undo and redo take longer still. Attaching the Layer Image first and linking it last saves a fifth, which was not worth it. Looking at the graph, changing values and showing the picture stay fast, and eight folders in a row make no difference.
+
+Making a graph from 24 layers with 3 modifiers each takes 2.9 s, nearly all of it inside Autograph (copying the composition, `setLinkedLayer`, adding layers).
+
+## The icon in the Project panel (tested, list and grid)
+
+There is no call for it, and the panel's model refuses another icon (`setData` returns False). In `qml/ProjectBridge.qml` the binding of each row's icon is replaced by one that asks whether the row's item is a graph. A view reuses its rows and the binding goes along, so each row is treated once; `childrenChanged` of the view's `contentItem` reports new rows.
+
+- List: `projectPanelTreeView`; a row has `model.projectItem.uniqueName`. Grid: a class that starts with `DesktopGridView`; a cell only knows its item's display name, so a graph that shares its name with a plain composition keeps the normal icon there.
+- `init.py` `_tick` looks for the views every 5 s (18 to 45 ms) and for new graphs every second (about 1 ms), and not while something is dragged.
+- Not covered: the Sources panel of Autograph 4D, which reads the icon from the model.
+
+## Icons of effects (`ng_icons.py`)
+
+From Autograph's own list of effect plug-ins (roles `displayText` and `iconUrl`), as in Autograph 4D's `ap_icons.py`. The model is only valid while the helper's `target` is set. Third-party effects are matched by class id, which is the file name of their icon; that also gives their real names (**untested**: the test runs start without third-party plug-ins).
+
+## Dropping footage and compositions (tested with drag events sent by a script)
+
+- A drag from the Project panel has the key `ProjectPanelDragMimeTypeKey` with the items' addresses ([sources-panel.md](sources-panel.md)). `ng_native.dragged_names` compares them with the addresses that QML prints for the items of the panel's model, and never follows one. The items are read through a `DelegateModel`, so the JavaScript engine does not come to own them; this needs a Project panel in the layout.
+- A node folder becomes a folder node, linked to the others that show it (`ng_folder.drop`). On a wire it goes into that when it passes a picture on; everything else is laid over the picture there.
+- The drop is accepted as a **copy**. As a move, the native panel may take the items out of their folder (**inferred**).
+- Files from outside are imported as stills or films, not as image sequences, unless an item reads that file already.
+
+## Known limits
+
+- 3D layers, cameras and lights are left out (the panel says so).
+- A folder inside a folder that is used several times does not get the outer folder's pictures (above).
+- A group is refused when its nodes take pictures from several nodes outside, or are used outside in several places, and these do not lie on each other in one node.
+- A mask moves with the node it is on, as Autograph's own layer masks do by default.
+- Adjustment layers: a blur differs in a rim along the picture's border, because the original is cut to the format first.
+- An Adjustment with a mask gives each of its modifiers that mask; a modifier without a `mask` is not limited.
+- Preserve Underlying Transparency is only kept with the Normal blend mode.
+- A new copy of a composition is now and then shown without one of its modifiers, until a value in it is changed or the cache is cleared (Edit menu). The values are right; the cached picture is wrong. **Autograph's own**: a plain `duplicateProjectItems` copy with no graph involved did it too (`probes/probe_ng10.py` with `NG_NEW=1`: 1 of 45 copies; graphs 0 of 90 there, 3 of 17 in other runs). Setting the same value again does not help. So a single odd picture in `test_ng_graph.py` ("edge", "maskmove") is no proof of a fault; repeat the scene with `NG_REPEAT`.
+
+Not tried: image sequences, audio, retimed layers, graphs of more than 46 nodes, third-party effects as nodes, and everything the mouse does by a real hand.
+
+## Trying the panel without Autograph (tested)
+
+`bin\autograph-python.exe` has PySide6, so `Main.qml` runs in a `QQuickView` with a small stand-in for `com.leftangle.UICore`, an image provider for `plugin-res` and a fake backend object; mouse events work as in `test_ng_panel.py`. Useful while the user has Autograph open. The window has to be on the screen (opacity 0.01 will do): off the screen `Shape`s are missing from grabbed pictures.
+
+## Tests
+
+```
+tools\run-in-autograph.ps1 -Script probes\test_ng_graph.py   -Install node_graph -TimeoutSec 420   # conversion, pictures, edits, folders, undo, reopen
+tools\run-in-autograph.ps1 -Script probes\test_ng_panel.py   -Install node_graph -TimeoutSec 240   # the panel, by mouse and key events
+tools\run-in-autograph.ps1 -Script probes\test_ng_project.py -Install node_graph -TimeoutSec 240   # icon in the Project panel, drops
+```
+
+Every picture is taken with an empty cache (`cold`). The scene `fuzz` builds random graphs, puts folders into their wires and groups parts of them, and compares the picture each time. They hold masks, Transforms that follow each other, shared modifiers, links made by hand and deleted layers. `$env:NG_FUZZ` says how many and `$env:NG_SEED` where to begin. A run of 30 takes about 15 minutes and up to 20 GB of memory, so do it in parts. `$env:NG_WATCH = "90"` writes where Python is after that many seconds to `probes\out\watch.txt`, for freezes and crashes.
+
+Always with `-Install`: Autograph has loaded the installed plug-in's modules before the script runs, so without it a test sees the old ones.
+
+The results in `probes\out\test_ng_*.txt` end in `ALL OK`; a step that breaks off counts as a failure. `$env:NG_SCENES = "mask,time"` runs only those scenes (`several`, `outside`, `newer`, `group`, `fuzz`, `folders`, `dead` and `save` are the parts after them), `$env:NG_REPEAT` each scene that often. Most runs end with the quit crash described in [autograph-2027.1.md](autograph-2027.1.md).
+
+`probe_ng_cost.py` measures a look at the project, `probe_ng_drag.py` the mouse. `probe_ng1.py` to `probe_ng8.py` are the records of how Autograph was found to behave; they were written against the helpers of the first version (`G._ref` is `ng_wires.ref` now) and do not run as they are. `probe_ng11.py` (moving layers, copying modifiers) and `probe_ng12.py` (what ends sharing) are later and do.
