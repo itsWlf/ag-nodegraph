@@ -13,7 +13,8 @@ Rectangle {
     readonly property var place: graphView.places[uid] || [0, 0]
     readonly property bool isSelected: !!graphView.selected[uid]
     readonly property bool moves: isSelected && graphView.shifting
-    readonly property bool wireGoal: !!graphView.wireTarget && graphView.wireTarget.uid === uid
+    readonly property bool wireGoal: (!!graphView.wireTarget && graphView.wireTarget.uid === uid)
+                                     || graphView.viaIds.indexOf(uid) >= 0
     readonly property bool chosen: n.kind === "output" && n.active      // its picture is the graph's
     readonly property bool showsMods: graphView.showsMods(n)
     readonly property string ownColor: graphView.colorOf(n)
@@ -326,7 +327,7 @@ Rectangle {
             }
             onPositionChanged: function(m) {
                 var q = node.at(area, m)
-                if (pressed) node.graphView.moveWire(q[0], q[1])
+                if (pressed) node.graphView.moveWire(q[0], q[1], !!(m.modifiers & Qt.ShiftModifier))
             }
             onReleased: node.graphView.dropWire()
             onCanceled: node.graphView.letGo()

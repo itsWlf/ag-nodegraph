@@ -341,6 +341,15 @@ class Backend(QObject):
         self.refresh()
         self._say("; ".join(refused))
 
+    @Slot(str)
+    @guarded
+    def connectThrough(self, legs):
+        """``legs``: a JSON list of [srcs, dsts, key], what connectNodes() takes, wired in that order
+        as one undo step."""
+        refused = self._graph_now().connect_through([tuple(leg) for leg in json.loads(legs)])
+        self.refresh()
+        self._say("; ".join(refused))
+
     @Slot(str, str, str, str, str)
     @guarded
     def rewire(self, src, old_dst, old_key, dst, key):
@@ -623,8 +632,11 @@ class Backend(QObject):
     @Slot(str)
     @guarded
     def selectNodes(self, ids):
+        """A modifier node is a layer with one modifier, and that is what the user means: its
+        settings come into the Inspector, not those of the layer around it."""
         g = self._graph_now()
-        self._select(g.comp, [g.layer(u) for u in json.loads(ids) if g.has(u)])
+        ids = [u for u in json.loads(ids) if g.has(u)]
+        self._select(g.comp, [(g.own(u) if g.kind(u) == R.FX else None) or g.layer(u) for u in ids])
 
     @Slot(str)
     @guarded

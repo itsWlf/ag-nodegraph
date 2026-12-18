@@ -241,29 +241,35 @@ class Graph(GraphReader):
         """Wire every node of ``srcs`` to every one of ``dsts`` in the given order. ``key`` as for
         plug(); pictures go beside each other from that place on, or on top with ''. Returns why
         some could not be wired; raises when none could."""
+        return self.connect_through([(srcs, dsts, key)])
+
+    def connect_through(self, legs):
+        """Several connect()s, [(srcs, dsts, key)], one after the other as one undo step: a wire that
+        was pulled through a row of nodes."""
         done, refused = 0, []
-        self._check_any([(src, dst) for dst in dsts for src in srcs], key or "0")
+        self._check_any([(src, dst, key or "0") for srcs, dsts, key in legs for dst in dsts for src in srcs])
         with self.step("Connect Nodes"):
-            for dst in dsts:
-                at = int(key) if key.isdigit() else len(self.pictures(dst))
-                for src in srcs:
-                    try:
-                        if key == "" or key.isdigit():
-                            at = self._put_picture(dst, src, at)
-                        else:
-                            self.plug(src, dst, key)
-                        done += 1
-                    except GraphError as e:
-                        refused.append((src, dst, str(e)))
+            for srcs, dsts, key in legs:
+                for dst in dsts:
+                    at = int(key) if key.isdigit() else len(self.pictures(dst))
+                    for src in srcs:
+                        try:
+                            if key == "" or key.isdigit():
+                                at = self._put_picture(dst, src, at)
+                            else:
+                                self.plug(src, dst, key)
+                            done += 1
+                        except GraphError as e:
+                            refused.append((src, dst, str(e)))
             if refused and not done:
                 raise GraphError(refused[0][2])
             self.store()
         return ["%s to %s: %s" % (self.title(src), self.title(dst), e) for src, dst, e in refused]
 
-    def _check_any(self, pairs, key):
-        """Raise when none of the wires is possible."""
+    def _check_any(self, wires):
+        """Raise when none of the wires, [(src, dst, key)], is possible."""
         first = None
-        for src, dst in pairs:
+        for src, dst, key in wires:
             try:
                 return self.check(src, dst, key)
             except GraphError as e:

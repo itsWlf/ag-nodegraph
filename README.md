@@ -40,12 +40,14 @@ To update, replace the folder with the new one and restart Autograph. To uninsta
 - A layer node carries its modifiers as tags. A modifier can also be a node of its own in the wire.
 - A Merge node takes any number of pictures. A Transform node moves every node that follows it.
 - The left side of a node takes a mask, a Transform to follow, or a modifier node to share values with. Modifiers that need a second picture (a displacement map, a matte) get a port for it.
+- Selecting a node brings its settings into the Inspector: the layer's, or the modifier's for a modifier node.
 - Hover a node for its buttons: eye, solo, add a modifier. Click its icon to give it a colour, also for several selected nodes.
 - A map of the whole graph in the corner; it can be switched off.
 
 **Wires**
 
 - Drag from a port or from the arrows beside a node. With several nodes selected, all of them are wired, in the order you selected them.
+- Hold Shift while you drag a wire and move over several nodes: the wire runs through them in that order.
 - Double-click a wire to take it off.
 - Every port says what it is for when you hover it, and so does a label while you drag a wire.
 

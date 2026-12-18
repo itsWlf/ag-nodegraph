@@ -39,7 +39,7 @@ The dumps hold Maxon's own material: for reference on one machine, not for publi
    tools\run-in-autograph.ps1 -Script probes\test_ng_project.py -Install node_graph -TimeoutSec 240
    ```
 
-   A result in `probes\out\test_ng_*.txt` has to end in `ALL OK`. The whole of `test_ng_graph.py` takes longer than one run allows: do it in parts with `$env:NG_SCENES`, as "Tests" in the note says. State on 2026-12-18: 510, 122 and 16 checks, all right.
+   A result in `probes\out\test_ng_*.txt` has to end in `ALL OK`. The whole of `test_ng_graph.py` takes longer than one run allows: do it in parts with `$env:NG_SCENES`, as "Tests" in the note says. State on 2026-12-18: 510, 130 and 16 checks, all right.
 4. Look at the captures in `probes\out\ng_panel` after a change to the interface. The tests send mouse and key events by script; how a drag feels under a real hand only the user can say, so ask them to try it.
 5. Write down what you find in `docs/node-graph.md`, with an evidence label (below), and keep "Known limits" there and in the README true.
 6. Commit when the user asks.

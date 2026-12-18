@@ -374,6 +374,32 @@ def unchain():
     backend().removeNodes(json.dumps([node("Blur")["id"], node("Saturation")["id"]])); check("as before", ws() == S["w_chain"], ws()); QMetaObject.invokeMethod(root(), "frameAll"); settle()
 
 
+def hand_wires(): return len([i for i in items_under(find("ngView")) if i.objectName() == "ngHandWire" and i.isVisible()])
+def move(a, b, mods_=Qt.NoModifier, n=6):
+    for i in range(1, n + 1): mouse(root().window(), QEvent.MouseMove, a + (b - a) * (i / n), Qt.NoButton, mods=mods_)
+def rows_now(): tl = proj.getLastFocusedTimelinePanel(); K.append(tl); return [("layer" if isinstance(r.model[0], Autograph.Layer2D) else "modifier", r.model[0].getDisplayName()) for r in tl.getSelectedRows()]
+
+
+def through():
+    b = backend(); S["w_thr"] = ws(); b.addNode("fx:Autograph.BlurModifier", 1250, 300, "[]"); b.addNode("fx:Autograph.SaturationModifier", 1250, 450, "[]"); b.addNode("util:merge", 1250, 600, "[]"); settle()
+    new = next(n for n in graph()["nodes"] if n["kind"] == "merge" and n["title"] == "Merge" and not n["pictures"]); b.renameNode(new["id"], "All"); settle(); QMetaObject.invokeMethod(root(), "frameAll"); settle()
+    win = root().window(); a = centre(find("ngBottom_Logo")); p, q, r = body("Blur"), body("Saturation"), top("All"); seen = []
+    mouse(win, QEvent.MouseButtonPress, a); move(a, p - QPointF(0, 4)); seen.append(hand_wires()); move(p - QPointF(0, 4), p, Qt.ShiftModifier, 2); move(p, q - QPointF(0, 4)); move(q - QPointF(0, 4), q, Qt.ShiftModifier, 2); move(q, r); settle()
+    seen += [hand_wires(), find("ngNode_Blur").property("wireGoal"), find("ngNode_Saturation").property("wireGoal"), find("ngNode_All").property("wireGoal")]; capture("8f2_through")()
+    mouse(win, QEvent.MouseButtonRelease, r, Qt.LeftButton, Qt.NoButton); settle()
+    check("Shift takes a wire through the nodes it is dragged over, in that order", set(ws()) - set(S["w_thr"]) == {"Logo>Blur.0", "Blur>Saturation.0", "Saturation>All.0"}, (seen, ws()))
+    check("it is drawn through them while it is dragged", seen == [1, 3, True, True, True], seen); proj.undo(); backend().refresh(); settle(); check("one undo for all of it", ws() == S["w_thr"], ws())
+    a = top("All"); p, q = body("Saturation"), body("Blur"); mouse(win, QEvent.MouseButtonPress, a); move(a, p - QPointF(0, 4)); move(p - QPointF(0, 4), p, Qt.ShiftModifier, 2); move(p, q); key(Qt.Key_Shift, Qt.ShiftModifier); settle()
+    end = q + QPointF(260, 0); move(q, end); seen = hand_wires(); mouse(win, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton); settle()
+    check("from an input it runs up through them, and ends at the last one; Shift pressed on a node picks it too", set(ws()) - set(S["w_thr"]) == {"Saturation>All.0", "Blur>Saturation.0"} and seen == 3, (seen, ws())); proj.undo(); backend().refresh(); settle()
+    a = centre(find("ngBottom_Logo")); p = body("Blur"); mouse(win, QEvent.MouseButtonPress, a); move(a, p); move(p, end); mouse(win, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton); settle(); check("without Shift a wire over a node and on connects nothing", ws() == S["w_thr"], ws())
+    click(body("Blur"))
+def through2(): rows = rows_now(); check("a modifier node selects its modifier, not its layer", rows == [("modifier", "Blur")], rows); press_click(body("Logo"), Qt.ControlModifier)
+def through3():
+    rows = rows_now(); check("with a layer node, both are selected", sorted(rows) == [("layer", "Logo"), ("modifier", "Blur")], rows)
+    backend().removeNodes(json.dumps([node(t)["id"] for t in ("Blur", "Saturation", "All")])); settle(); check("as before", ws() == S["w_thr"], ws()); QMetaObject.invokeMethod(root(), "frameAll"); settle()
+
+
 def off_by_double_click():
     w0 = ws(); it = cpp(find("ngNode_Sun")); a, b = centre(find("ngBottom_Invert")), top("Graph Out"); double_click((a + b) / 2); check("a double click on a wire takes it off", "Invert>Graph Out.0" not in ws() and len(ws()) == len(w0) - 1, ws())
     check("the items of the nodes stayed", cpp(find("ngNode_Sun")) == it); proj.undo(); backend().refresh(); settle(); check("undo", ws() == w0, ws())
@@ -600,5 +626,5 @@ def summary():
 
 
 sequence(w, [build, 500, open_panel, 1500, to_front, 800, enlarge, 1000, capture("0_empty"), layer_menu, 800, picker, 1500, made, 800, capture("1_graph"), buttons, solo, several, add_to_both, 700, pick("invert"), 500, added_to_both, fx,
-             pick_tag, 1500, picked, tags, 300, share, 300, back_in, 300, masks, 300, alt_drag, 300, arrows, 300, ordered, 300, duplicate, 400, duplicated, 800, undone, 800, redone, 800, undone2, chain, 300, unchain, 300, off_by_double_click, 300, colors, 600, colors2, 600, colors3, 300, tag_switch, 300, tag_row, 300, labels, 900, labels2, 300, undone_at_once, 900, undone_at_once2, 300, alt_out, 300, many_tags, 300, many_tags2, 300, menu, 300, pick("group"), 900, grouped, 600, grouped2, 600, ungrouped, 900, ungrouped2, 300, cut_key, 700, cut_key2, 900, cut_key3, 900, cut_key4, 300, second_out, 500, node_folder, 300, inside, 300, outside, 300, copy_paste, 500, links, 1500, released, 300, source, 700, pick("noise"), 500, sourced,
+             pick_tag, 1500, picked, tags, 300, share, 300, back_in, 300, masks, 300, alt_drag, 300, arrows, 300, ordered, 300, duplicate, 400, duplicated, 800, undone, 800, redone, 800, undone2, chain, 300, unchain, 300, through, 1500, through2, 1500, through3, 300, off_by_double_click, 300, colors, 600, colors2, 600, colors3, 300, tag_switch, 300, tag_row, 300, labels, 900, labels2, 300, undone_at_once, 900, undone_at_once2, 300, alt_out, 300, many_tags, 300, many_tags2, 300, menu, 300, pick("group"), 900, grouped, 600, grouped2, 600, ungrouped, 900, ungrouped2, 300, cut_key, 700, cut_key2, 900, cut_key3, 900, cut_key4, 300, second_out, 500, node_folder, 300, inside, 300, outside, 300, copy_paste, 500, links, 1500, released, 300, source, 700, pick("noise"), 500, sourced,
              keys, map_button, empty, 900, empty2, 1200, empty3, other_graph, 700, other_graph2, small, 1500, capture("16_window", True), errors, summary])

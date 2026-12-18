@@ -51,6 +51,8 @@ Rectangle {
     property point heldAt
     property point handAt                   // the loose end of the wire in hand
     property var wireTarget: null           // where it would go: {uid, side, key, x}
+    property var via: []                    // the nodes it runs through before, picked with Shift: the same
+    readonly property var viaIds: via.map(function(t) { return t.uid })
     property string arrowsOn: ""            // the selected node that has the arrows
     property var tagDrag: null              // the modifiers being dragged: {tags: as picked, icons}
     property point tagPoint                 // where the mouse is with them
@@ -450,27 +452,57 @@ Rectangle {
         heldWire = w
         heldAt = Qt.point(x, y)
     }
-    function moveWire(x, y) {
+    // `shift`: the node that the mouse is on becomes one that the wire runs through, and the wire
+    // goes on from its other side. One that cannot pass anything on is where the wire ends.
+    function moveWire(x, y, shift) {
         if (!heldWire || (!inHand && Math.hypot(x - heldAt.x, y - heldAt.y) * zoom * u < 4))
             return                          // a click alone connects nothing
         handAt = Qt.point(x, y)
         if (!inHand)
             inHand = heldWire
         var to = targetOf(inHand, x, y)
+        if (shift && to && !inHand.from && isOn(to.uid, x, y, 8) && hasPort(nodeById[to.uid], startSide(inHand))) {
+            via = via.concat([to])
+            to = null
+        }
         if (JSON.stringify(to) !== JSON.stringify(wireTarget))
             wireTarget = to
     }
     function letGo() {
         inHand = wireTarget = heldWire = null
+        via = []
         placeArrows()
     }
+    // The side of a node that the wire in hand leaves
+    function startSide(w) { return w.back ? (w.data ? "left" : "top") : w.data ? "right" : "bottom" }
+    // The node that it comes from where it is loose: the last one that it runs through
+    function headOf(w) { return via.length ? via[via.length - 1].uid : w.uid }
+    function isOn(id, x, y, margin) {
+        var n = nodeById[id], p = places[id], l = leftEdge(p, n)
+        return x > l - margin && x < l + nodeWidth(n) + margin && y > p[1] - margin && y < p[1] + nodeHeight(n) + margin
+    }
+    // The stretches of the wire in hand, [{from, to, hot}]: one from each node that it starts
+    // from, then one from each node that it runs through
+    function handWire(i) {
+        var w = inHand
+        if (!w)
+            return noStretch
+        var first = i < w.ids.length, k = i - w.ids.length
+        var uid = first ? w.ids[i] : via[k].uid, goal = first ? via[0] : via[k + 1]
+        if (!hasNode(uid) || (goal && !hasNode(goal.uid)))
+            return noStretch
+        var fixed = portPoint({ uid: uid, side: startSide(w), x: places[uid][0] + nodeW / 2 })
+        var loose = goal || wireTarget ? portPoint(goal || wireTarget) : [handAt.x, handAt.y]
+        return { from: w.back ? loose : fixed, to: w.back ? fixed : loose, hot: !!(goal || wireTarget) }
+    }
+    readonly property var noStretch: ({ from: [0, 0], to: [0, 0], hot: false })
     // Where a wire would go: the node nearest to the point, which need not be on it, and the side
     // of it. `x` is the place on an upper edge, between the pictures that are there.
     function targetOf(w, x, y) {
         var best = null, near = Math.min(90, 36 / zoom)
         for (var id in nodeById) {
             var n = nodeById[id], p = places[id]
-            if (w.ids.indexOf(id) >= 0 || !(w.back ? hasPort(n, "bottom") : hasPort(n, "top") || hasPort(n, "left")))
+            if (w.ids.indexOf(id) >= 0 || viaIds.indexOf(id) >= 0 || !(w.back ? hasPort(n, "bottom") : hasPort(n, "top") || hasPort(n, "left")))
                 continue
             var l = leftEdge(p, n)
             var out = l - x, above = p[1] - y       // how far to the left of it, and above it
@@ -528,11 +560,14 @@ Rectangle {
         var w = inHand, to = wireTarget
         if (!w || !to || !hasNode(to.uid) || !hasNode(w.uid))
             return ""
+        var head = headOf(w), several = via.length ? 1 : w.ids.length
+        if (!hasNode(head))
+            return ""
         if (w.back)
-            return inputName(nodeById[w.uid], w.data ? "data" : "", nodeById[to.uid].kind)
-        var name = inputName(nodeById[to.uid], to.key, nodeById[w.uid].kind), all = nodeById[to.uid].pictures.length
-        if (name !== "Picture" || w.ids.length > 1)
-            return w.ids.length > 1 && name === "Picture" ? w.ids.length + " pictures" : name
+            return inputName(nodeById[head], w.data ? "data" : "", nodeById[to.uid].kind)
+        var name = inputName(nodeById[to.uid], to.key, nodeById[head].kind), all = nodeById[to.uid].pictures.length
+        if (name !== "Picture" || several > 1)
+            return several > 1 && name === "Picture" ? several + " pictures" : name
         var same = w.from !== null && w.from.dst === to.uid && /^[0-9]+$/.test(w.from.key)
         var place = same && +to.key > +w.from.key ? +to.key : +to.key + 1
         return all + (same ? 0 : 1) > 1 ? "Picture " + place + " of " + (all + (same ? 0 : 1)) : name
@@ -547,11 +582,22 @@ Rectangle {
         return to.side === "left" ? [leftEdge(p, n) - 7, p[1] + nodeHeight(n) / 2] : outAt(to.uid, to.side === "right")
     }
     function dropWire() {
-        var w = inHand, to = wireTarget
+        var w = inHand, to = wireTarget, through = via
         letGo()
         if (!w || (to && w.from && to.uid === w.from.dst && to.key === w.from.key))
             return
         function connect(srcs, dsts) { backend.connectNodes(JSON.stringify(srcs), JSON.stringify(dsts), to.key) }
+        if (through.length) {
+            // from node to node in the order in which they were picked, and on to where it was dropped
+            var head = w.ids, legs = []
+            through.concat(to ? [to] : []).forEach(function(t, i) {
+                var one = t.key.indexOf("x:") === 0 && !i ? [w.uid] : head
+                legs.push(w.back ? [[t.uid], head, t.key] : [one, [t.uid], t.key])
+                head = [t.uid]
+            })
+            backend.connectThrough(JSON.stringify(legs))
+            return
+        }
         if (w.from && to) backend.rewire(w.ids[0], w.from.dst, w.from.key, to.uid, to.key)
         else if (w.from) backend.disconnectNode(w.from.dst, w.from.key)
         else if (to && w.back) connect([to.uid], w.ids)
@@ -739,6 +785,8 @@ Rectangle {
         // keyboard.
         Keys.onShortcutOverride: function(event) { event.accepted = handles(event) }
         Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Shift && root.inHand)
+                root.moveWire(root.handAt.x, root.handAt.y, true)       // Shift on a node, without a move
             if (!handles(event))
                 return
             event.accepted = true
@@ -857,24 +905,18 @@ Rectangle {
                 model: nodeRows
                 delegate: GraphNode { graphView: root; canvas: view }
             }
-            Repeater {  // the wire in hand: one for each node that it starts from
-                model: root.inHand ? root.inHand.ids : []
+            Repeater {  // the wire in hand: see handWire()
+                model: root.inHand ? root.inHand.ids.length + root.via.length : 0
                 Wire {
-                    required property var modelData
-                    readonly property bool sideways: !!root.inHand && root.inHand.data
-                    readonly property bool back: !!root.inHand && root.inHand.back
-                    readonly property string port: back ? (sideways ? "left" : "top") : sideways ? "right" : "bottom"
-                    readonly property real middle: root.hasNode(modelData) ? root.places[modelData][0] + root.nodeW / 2 : 0
-                    readonly property var fixed: root.portPoint({ uid: modelData, side: port, x: middle })
-                    readonly property var loose: root.wireTarget ? root.portPoint(root.wireTarget)
-                                                                 : [root.handAt.x, root.handAt.y]
+                    required property int index
+                    readonly property var stretch: root.handWire(index)
                     objectName: "ngHandWire"
                     z: 2
-                    side: sideways
-                    hot: root.wireTarget !== null
+                    side: !!root.inHand && root.inHand.data
+                    hot: stretch.hot
                     zoom: root.zoom
-                    from: back ? loose : fixed
-                    to: back ? fixed : loose
+                    from: stretch.from
+                    to: stretch.to
                 }
             }
             Repeater {  // the copies that a drag with Ctrl makes

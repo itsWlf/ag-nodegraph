@@ -98,7 +98,7 @@ Item {
             }
             onPositionChanged: function(m) {
                 var q = at(m)
-                if (pressed) arrows.graphView.moveWire(q[0], q[1])
+                if (pressed) arrows.graphView.moveWire(q[0], q[1], !!(m.modifiers & Qt.ShiftModifier))
             }
             onReleased: arrows.graphView.dropWire()
             onCanceled: arrows.graphView.letGo()
